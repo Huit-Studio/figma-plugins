@@ -7,12 +7,18 @@ label{display:flex;gap:8px;align-items:flex-start;margin:4px 0}label small{displ
 #drop{border:1.5px dashed #bbb;border-radius:8px;padding:18px;text-align:center;cursor:pointer;margin-bottom:12px}#drop.over{border-color:#111;background:#f4f4f4}
 #bar{height:6px;border-radius:3px;background:#ddd;overflow:hidden;margin:0 0 8px}#bar i{display:block;height:100%;width:0;background:#111}
 #log{font-size:12px;color:#666;max-height:70px;overflow:auto;white-space:pre-wrap}
-select,button{font:inherit}button{padding:4px 10px;border:1px solid #bbb;border-radius:6px;background:#fff;cursor:pointer}
+select,button,textarea{font:inherit}#tabs{display:flex;gap:4px;background:#f0f0f0;padding:3px;border-radius:8px;margin:8px 0 12px}#tabs button{flex:1;border:0;background:none;padding:5px}#tabs button[aria-pressed=true]{background:#fff;font-weight:600}
+#drop small{display:block;color:#666;margin-top:4px}details{border-top:1px solid #ddd;padding:8px 0}summary{cursor:pointer;font-weight:600}details fieldset{margin:8px 0 0}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}button.pri{background:#111;color:#fff;border-color:#111}#oList div{padding:4px 0;border-top:1px solid #eee}#oWarn div{margin-top:6px;padding:6px 8px;border-left:3px solid #c77700;background:#f6f6f6}#oText{width:100%;height:70px;margin-top:8px;font-size:11px}section[hidden]{display:none}button{padding:4px 10px;border:1px solid #bbb;border-radius:6px;background:#fff;cursor:pointer}
 #ver{position:fixed;left:16px;right:16px;bottom:10px;font-size:11px;color:#999;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 body{padding-bottom:22px}
 </style></head><body>
 <h1>Huit Image Import</h1>
-<p>Put images, editable SVGs and text from a CSV into the layers they belong to.</p>
+<div id="tabs"><button type="button" data-tab="in" aria-pressed="true">Import</button><button type="button" data-tab="out" aria-pressed="false">Send back</button></div>
+<section id="t-in">
+<div id="drop">Drop a zip, images or SVGs here, or click to choose<small>Or paste frames you copied from the tool that made them.</small></div>
+<input type="file" id="f" accept=".zip,.csv,.svg,.jpg,.jpeg,.png,.gif" multiple hidden>
+<details><summary>Options</summary>
 <fieldset><legend>Where each image goes</legend>
 <label><input type="radio" name="mode" value="name" checked><span>Match layer names<small>Each file goes to the layer with the same name. Looks in the selection, or the whole page if nothing is selected.</small></span></label>
 <label><input type="radio" name="mode" value="order"><span>Fill the selected layers<small>Files in name order fill the selected layers, left to right and top to bottom.</small></span></label>
@@ -21,12 +27,18 @@ body{padding-bottom:22px}
 <label><input type="checkbox" id="placeNew"><span>Place images that match no layer on the canvas</span></label>
 <label><span>Image fit</span><select id="scale"><option value="FILL">Fill</option><option value="FIT">Fit</option></select></label>
 </fieldset>
-<div id="drop">Drop a zip, images, SVGs or a CSV here, or click to choose</div>
-<p style="font-size:12px;margin:-4px 0 12px"><b>CSV:</b> columns <i>file</i> and <i>layer</i> say which image goes where. Any other columns are layer names: select your frames, and each row fills one. Select a single frame to have it copied for every row.</p>
-<input type="file" id="f" accept=".zip,.csv,.svg,.jpg,.jpeg,.png,.gif" multiple hidden>
-<fieldset style="border-top:1px solid #ddd;padding-top:10px"><legend style="float:left;margin-right:8px">Edits to imported SVGs</legend>
-<button id="edits" type="button">Save edits file</button>
-<small style="display:block;clear:both;color:#666;padding-top:4px">Writes what you moved, scaled, hid or reworded in the SVGs this plugin imported: the selection, or the whole page. Import the file in the tool the SVGs came from.</small></fieldset>
+</details>
+<details><summary>Fill frames from a CSV</summary>
+<p style="font-size:12px;margin:8px 0 0">Columns <i>file</i> and <i>layer</i> say which image goes where. Any other columns are layer names: select your frames, drop the CSV, and each row fills one. Select a single frame to have it copied for every row.</p>
+</details>
+</section>
+<section id="t-out" hidden>
+<p id="oCount" style="color:#111;margin-bottom:6px">Checking.</p>
+<div id="oList"></div><div id="oWarn"></div>
+<div class="row"><button id="send" type="button" class="pri">Copy the edits</button><button id="edits" type="button">Save as a file</button><button id="again" type="button">Check again</button></div>
+<textarea id="oText" readonly hidden aria-label="The edits"></textarea>
+<small style="display:block;color:#666;margin-top:8px">Covers the SVGs this plugin imported: the selection, or the whole page.</small>
+</section>
 <div id="bar"><i></i></div><div id="msg">Waiting for files.</div><div id="log"></div>
 <div id="ver">__VERSION__</div>
 <script>
@@ -100,12 +112,7 @@ let waiters={},startWait=null;
 window.onmessage=ev=>{const m=ev.data&&ev.data.pluginMessage;if(!m)return;
   if(m.type==='ack'&&waiters[m.n]){waiters[m.n](m);delete waiters[m.n]}
   if(m.type==='started'&&startWait){startWait(m);startWait=null}
-  if(m.type==='edits'){
-    if(m.error){$('#msg').textContent=m.error;return}
-    if(!m.frames){$('#msg').textContent='No SVGs imported with this version here. Import them again, edit, then save.';return}
-    const name=(m.doc.file||'figma').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,40)+'-edits.json';
-    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(m.doc,null,1)],{type:'application/json'}));a.download=name;document.body.appendChild(a);a.click();a.remove();
-    $('#msg').textContent='Saved '+name+': '+m.changed+' change'+(m.changed===1?'':'s')+' in '+m.touched+' of '+m.frames+' frame'+(m.frames===1?'':'s')+'.'}};
+  if(m.type==='edits')onEdits(m)};
 const send=m=>parent.postMessage({pluginMessage:m},'*');
 let busy=false;
 async function run(files){
@@ -153,7 +160,28 @@ async function runRows(data,items){
   if(notes.size)$('#log').textContent+=[...notes].join('\n')+'\n';
   $('#msg').textContent='Done. '+ok+' rows filled'+(copies?', '+copies+' frames copied':'')+(bad?', '+bad+' failed':'')+'.';
 }
-$('#edits').onclick=()=>{if(!busy)send({type:'exportEdits'})};
+/* Send back: what changed in the imported SVGs, then copy it or save it */
+function esc(t){return String(t).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')}
+function copyText(t){const ta=$('#oText');ta.hidden=false;ta.value=t;ta.focus();ta.select();let ok=false;try{ok=document.execCommand('copy')}catch(e){}if(ok)ta.hidden=true;return ok}
+function onEdits(m){
+  if(m.error){$('#oCount').textContent=m.error;return}
+  $('#send').textContent=m.tool?'Send back to Studio':'Copy the edits';
+  if(!m.frames){$('#oCount').textContent='No SVGs imported by this plugin here. Import them first, then edit.';$('#oList').innerHTML='';$('#oWarn').innerHTML='';return}
+  $('#oCount').innerHTML='<b>'+m.changed+' change'+(m.changed===1?'':'s')+'</b> in '+m.touched+' of '+m.frames+' frame'+(m.frames===1?'':'s');
+  $('#oList').innerHTML=m.notes.slice(0,8).map(t=>'<div>'+esc(t)+'</div>').join('')+(m.notes.length>8?'<div>and '+(m.notes.length-8)+' more</div>':'');
+  $('#oWarn').innerHTML=m.warns.slice(0,6).map(t=>'<div>'+esc(t)+'</div>').join('');
+  const json=JSON.stringify(m.doc,null,1);
+  if(m.why==='copy'){$('#msg').textContent=copyText(json)?'Copied. Paste it where the frames came from, under Import edits.':'Copying is blocked here. The edits are selected in the box: press Cmd or Ctrl + C.'}
+  if(m.why==='file'){const name=(m.doc.file||'figma').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,40)+'-edits.json';
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([json],{type:'application/json'}));a.download=name;document.body.appendChild(a);a.click();a.remove();$('#msg').textContent='Saved '+name+'.'}}
+$('#send').onclick=()=>{if(!busy)send({type:'exportEdits',why:'copy'})};
+$('#edits').onclick=()=>{if(!busy)send({type:'exportEdits',why:'file'})};
+$('#again').onclick=()=>{if(!busy)send({type:'exportEdits',why:'info'})};
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{const out=b.dataset.tab==='out';document.querySelectorAll('#tabs button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));$('#t-in').hidden=out;$('#t-out').hidden=!out;if(out)send({type:'exportEdits',why:'info'})});
+/* frames copied in the tool that made them can be pasted in place of a zip */
+document.addEventListener('paste',e=>{if(!$('#t-out').hidden)return;const t=(e.clipboardData||window.clipboardData).getData('text');if(!t)return;let d=null;try{d=JSON.parse(t)}catch(err){}
+  if(!d||!Array.isArray(d.frames)||!d.frames.length){$('#msg').textContent='That is not a set of frames. Copy them again, then paste.';return}
+  e.preventDefault();run(d.frames.filter(f=>f&&f.name&&f.svg).map(f=>new File([f.svg],f.name,{type:'image/svg+xml'})))});
 const d=$('#drop');d.onclick=()=>$('#f').click();$('#f').onchange=e=>run(e.target.files);
 d.ondragover=e=>{e.preventDefault();d.classList.add('over')};d.ondragleave=()=>d.classList.remove('over');
 d.ondrop=e=>{e.preventDefault();d.classList.remove('over');run(e.dataTransfer.files)};

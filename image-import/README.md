@@ -25,14 +25,18 @@ An SVG is not flattened: it is placed inside the layer it matches as editable la
 
 ## Sending edits back
 
-Every SVG the plugin imports remembers where its named groups and its text started. **Save edits file** writes a JSON with what changed since, for the selection or the whole page:
+Every SVG the plugin imports remembers where its named groups and its text started. The **Send back** tab lists what changed since, for the selection or the whole page:
 
 - each named group (a `<g id>` in the SVG): how far it moved and how much it was scaled, in the SVG's own pixels, or that it was hidden or deleted
 - each text that was reworded: the words before and after, with the lines of one group joined
 
-The tool that made the SVGs reads this file. If the SVG's root carries a `data-studio` attribute with JSON, it is passed through untouched, so the tool can tell which frame is which. SVGs like that are placed on the canvas at full size when no layer matches.
+The main button copies the edits, to paste in the tool that made the SVGs. **Save as a file** writes the same thing as a JSON file. If the SVG's root carries a `data-studio` attribute with JSON, it is passed through untouched, so the tool can tell which frame is which. SVGs like that are placed on the canvas at full size when no layer matches.
 
-Rotation, colors and new layers are not written. SVGs imported before v1.4 have no record: import them again first.
+Rotation, colors and new layers are not written. The tab warns when it sees one of them. SVGs imported before v1.4 have no record: import them again first.
+
+## Pasting frames
+
+In place of a zip, the Import tab takes a paste: JSON of the form `{ "frames": [{ "name": "01 Hook.svg", "svg": "<svg ...>" }] }`.
 
 ## CSV
 

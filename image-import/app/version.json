@@ -1,1 +1,1 @@
-{"version": "1.4.0", "notes": "Save edits file: what you changed in imported SVGs, for the tool they came from.", "minShell": 1}
+{"version": "1.5.0", "notes": "Import and Send back tabs, a list of what changed, warnings, and copy and paste in place of files.", "minShell": 1}
