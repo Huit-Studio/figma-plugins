@@ -8,9 +8,11 @@
 // A CSV can do two jobs:
 //   - columns "file" and "layer" (or "id"): it says which image goes to which layer
 // SVG files come in as editable layers (text stays text) inside the layer they match.
+// Every imported SVG remembers where its named groups and its text started, so "Save edits file"
+// can write what was moved, scaled, hidden or reworded since. The tool that made the SVG reads that file.
 //   - any other columns: each column is a layer name and each row fills one selected frame,
 //     text into text layers and image file names into image layers
-figma.showUI(__ui__.split('__VERSION__').join(__version__), { width: 400, height: 570 });
+figma.showUI(__ui__.split('__VERSION__').join(__version__), { width: 400, height: 640 });
 
 const FILLABLE = ['FRAME', 'RECTANGLE', 'ELLIPSE', 'POLYGON', 'STAR', 'VECTOR', 'COMPONENT', 'INSTANCE'];
 const norm = s => String(s).toLowerCase().replace(/\.(jpe?g|png|gif|svg)$/i, '').replace(/^\s*\d+[\s._-]+/, '').replace(/[^a-z0-9]+/g, '');
@@ -78,6 +80,68 @@ async function fixSvgText(frame, texts) {
   }
   return fixed;
 }
+// ---- edits: what an imported SVG looked like on arrival is kept on its layers
+const box = n => n.absoluteBoundingBox || { x: 0, y: 0, width: 0, height: 0 };
+const anchorOf = n => { const b = box(n), a = n.textAlignHorizontal; return { x: a === 'CENTER' ? b.x + b.width / 2 : a === 'RIGHT' ? b.x + b.width : b.x, y: b.y }; };
+function stamp(frame, msg, k) {
+  const F = box(frame), groups = new Map();
+  for (const id of msg.items || []) {
+    const n = frame.findOne(x => x.name === id && x.type !== 'TEXT' && !x.getPluginData('item')); if (!n) continue;
+    const b = box(n);
+    n.setPluginData('item', JSON.stringify({ key: id, x: b.x - F.x, y: b.y - F.y, w: b.width, h: b.height }));
+    groups.set(n.id, id);
+  }
+  for (const t of frame.findAllWithCriteria({ types: ['TEXT'] })) {
+    let key = '', p = t.parent; while (p && p.id !== frame.id) { if (groups.has(p.id)) { key = groups.get(p.id); break; } p = p.parent; }
+    const a = anchorOf(t);
+    t.setPluginData('text', JSON.stringify({ key, t: t.characters, fs: typeof t.fontSize === 'number' ? t.fontSize : 0, ax: a.x - F.x, ay: a.y - F.y }));
+  }
+  frame.setPluginData('source', JSON.stringify({ file: msg.name, k, studio: msg.studio || null, items: msg.items || [] }));
+}
+function editsOf(frame) {
+  const src = JSON.parse(frame.getPluginData('source')), k = src.k || 1, F = box(frame), r = v => Math.round(v * 100) / 100;
+  const items = {}, seen = new Set(), byKey = new Map(), loose = [];
+  const texts = frame.findAllWithCriteria({ types: ['TEXT'] }).filter(t => t.getPluginData('text')).map(t => ({ n: t, d: JSON.parse(t.getPluginData('text')) }));
+  for (const n of frame.findAll(x => !!x.getPluginData('item'))) {
+    const d = JSON.parse(n.getPluginData('item')); if (seen.has(d.key)) continue; seen.add(d.key);
+    let hidden = false; for (let p = n; p && p.id !== frame.id; p = p.parent) if (p.visible === false) hidden = true;
+    const out = { cx: r((d.x + d.w / 2) / k), cy: r((d.y + d.h / 2) / k) };
+    if (hidden) { out.hidden = true; items[d.key] = out; continue; }
+    const b = box(n), mine = texts.filter(t => t.d.key === d.key), sized = mine.find(t => t.d.fs && typeof t.n.fontSize === 'number');
+    const s = sized ? sized.n.fontSize / sized.d.fs : (d.w >= d.h ? (d.w ? b.width / d.w : 1) : (d.h ? b.height / d.h : 1));
+    const reworded = mine.find(t => t.n.characters !== t.d.t);
+    let dx, dy;
+    if (reworded) { const a = anchorOf(reworded.n); dx = a.x - F.x - reworded.d.ax; dy = a.y - F.y - reworded.d.ay; }
+    else { dx = b.x - F.x + b.width / 2 - (d.x + d.w / 2); dy = b.y - F.y + b.height / 2 - (d.y + d.h / 2); }
+    out.dx = r(dx / k); out.dy = r(dy / k); out.s = Math.round(s * 1000) / 1000;
+    items[d.key] = out;
+  }
+  for (const id of src.items || []) if (!seen.has(id)) items[id] = { hidden: true };
+  // the lines of one item are read together, top to bottom, as one text
+  for (const t of texts) { if (!t.d.key) { loose.push(t); continue; } if (!byKey.has(t.d.key)) byKey.set(t.d.key, []); byKey.get(t.d.key).push(t); }
+  const lines = [];
+  for (const [key, list] of byKey) {
+    list.sort((p, q) => box(p.n).y - box(q.n).y || box(p.n).x - box(q.n).x);
+    const from = list.slice().sort((p, q) => p.d.ay - q.d.ay || p.d.ax - q.d.ax).map(t => t.d.t).join(' '), to = list.map(t => t.n.characters.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' ');
+    if (from !== to) lines.push({ key, from, to });
+  }
+  for (const t of loose) if (t.n.characters !== t.d.t) lines.push({ key: '', from: t.d.t, to: t.n.characters });
+  const changed = Object.keys(items).filter(key => { const i = items[key]; return i.hidden || Math.abs(i.dx) >= 0.5 || Math.abs(i.dy) >= 0.5 || Math.abs(i.s - 1) >= 0.005; }).length + lines.length;
+  return { edit: { file: src.file, frame: frame.name, studio: src.studio, items, texts: lines }, changed };
+}
+function exportEdits() {
+  const sel = figma.currentPage.selection, roots = sel.length ? sel : [figma.currentPage], frames = [], ids = new Set();
+  for (const r of roots) {
+    const list = [];
+    for (let p = r; p && p.type !== 'PAGE' && p.type !== 'DOCUMENT'; p = p.parent) if (p.getPluginData('source')) list.push(p);
+    if ('findAll' in r) list.push(...r.findAll(n => !!n.getPluginData('source')));
+    for (const n of list) if (!ids.has(n.id)) { ids.add(n.id); frames.push(n); }
+  }
+  const edits = []; let changed = 0, touched = 0;
+  for (const f of readingOrder(frames)) { try { const e = editsOf(f); edits.push(e.edit); changed += e.changed; if (e.changed) touched++; } catch (e) {} }
+  return { doc: { app: 'huit-image-import', v: 1, file: figma.root.name, edits }, frames: edits.length, touched, changed };
+}
+
 async function placeSvg(msg, node) {
   const frame = figma.createNodeFromSvg(msg.svg);
   frame.name = msg.name.replace(/\.svg$/i, '');
@@ -86,6 +150,7 @@ async function placeSvg(msg, node) {
   if (!node) {
     const g = S.grid; if (g.col >= 6) { g.col = 0; g.x = g.x0; g.y += g.rowH + 80; g.rowH = 0; }
     frame.x = g.x; frame.y = g.y; g.x += frame.width + 80; g.rowH = Math.max(g.rowH, frame.height); g.col++;
+    stamp(frame, msg, 1);
     S.created.push(frame); return { ok: true, made: true };
   }
   if (!('appendChild' in node)) { frame.remove(); return { ok: false, why: 'the layer cannot hold other layers, use a frame' }; }
@@ -95,6 +160,7 @@ async function placeSvg(msg, node) {
   node.appendChild(frame);
   if (!('layoutMode' in node) || node.layoutMode === 'NONE') { frame.x = (node.width - frame.width) / 2; frame.y = (node.height - frame.height) / 2; }
   node.fills = (Array.isArray(node.fills) ? node.fills : []).filter(p => p.type !== 'IMAGE');
+  stamp(frame, msg, k);
   S.used.add(node.id); S.placed.push(node); return { ok: true, made: false };
 }
 
@@ -109,7 +175,7 @@ async function place(msg) {
     }
   }
   if (!node && S.opts.mode === 'order') node = S.queue[S.qi++] || null;
-  if (!node && !S.opts.placeNew) return { ok: false, why: 'no layer with this name' };
+  if (!node && !S.opts.placeNew && !(msg.svg && msg.studio)) return { ok: false, why: 'no layer with this name' };
   if (msg.svg) return placeSvg(msg, node);
   const img = figma.createImage(new Uint8Array(msg.bytes));
   if (!node) {
@@ -180,5 +246,8 @@ figma.ui.onmessage = async (msg) => {
     const all = S ? S.placed.concat(S.created) : [];
     if (all.length) { figma.currentPage.selection = all; figma.viewport.scrollAndZoomIntoView(all); }
     S = null;
+  } else if (msg.type === 'exportEdits') {
+    let r; try { r = exportEdits(); } catch (e) { r = { error: String(e && e.message || e) }; }
+    figma.ui.postMessage(Object.assign({ type: 'edits' }, r));
   } else if (msg.type === 'close') figma.closePlugin();
 };

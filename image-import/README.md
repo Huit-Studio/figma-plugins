@@ -23,6 +23,17 @@ JPG, PNG and GIF, up to 4096 px on the long side (Figma's limit).
 
 An SVG is not flattened: it is placed inside the layer it matches as editable layers, scaled to fit. Text stays text, and its weight and letter spacing are restored from the SVG (Figma's own importer drops both). Groups keep the names of their `id` attributes. The matching layer must be a frame. Importing the same file again replaces the earlier copy.
 
+## Sending edits back
+
+Every SVG the plugin imports remembers where its named groups and its text started. **Save edits file** writes a JSON with what changed since, for the selection or the whole page:
+
+- each named group (a `<g id>` in the SVG): how far it moved and how much it was scaled, in the SVG's own pixels, or that it was hidden or deleted
+- each text that was reworded: the words before and after, with the lines of one group joined
+
+The tool that made the SVGs reads this file. If the SVG's root carries a `data-studio` attribute with JSON, it is passed through untouched, so the tool can tell which frame is which. SVGs like that are placed on the canvas at full size when no layer matches.
+
+Rotation, colors and new layers are not written. SVGs imported before v1.4 have no record: import them again first.
+
 ## CSV
 
 **To say which image goes where.** Columns `file` and `layer` (or `id`). Drop it together with the images, or put it in the zip. See `examples/mapping.csv`.

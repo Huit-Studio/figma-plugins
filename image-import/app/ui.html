@@ -7,7 +7,7 @@ label{display:flex;gap:8px;align-items:flex-start;margin:4px 0}label small{displ
 #drop{border:1.5px dashed #bbb;border-radius:8px;padding:18px;text-align:center;cursor:pointer;margin-bottom:12px}#drop.over{border-color:#111;background:#f4f4f4}
 #bar{height:6px;border-radius:3px;background:#ddd;overflow:hidden;margin:0 0 8px}#bar i{display:block;height:100%;width:0;background:#111}
 #log{font-size:12px;color:#666;max-height:70px;overflow:auto;white-space:pre-wrap}
-select{font:inherit}
+select,button{font:inherit}button{padding:4px 10px;border:1px solid #bbb;border-radius:6px;background:#fff;cursor:pointer}
 #ver{position:fixed;left:16px;right:16px;bottom:10px;font-size:11px;color:#999;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 body{padding-bottom:22px}
 </style></head><body>
@@ -24,6 +24,9 @@ body{padding-bottom:22px}
 <div id="drop">Drop a zip, images, SVGs or a CSV here, or click to choose</div>
 <p style="font-size:12px;margin:-4px 0 12px"><b>CSV:</b> columns <i>file</i> and <i>layer</i> say which image goes where. Any other columns are layer names: select your frames, and each row fills one. Select a single frame to have it copied for every row.</p>
 <input type="file" id="f" accept=".zip,.csv,.svg,.jpg,.jpeg,.png,.gif" multiple hidden>
+<fieldset style="border-top:1px solid #ddd;padding-top:10px"><legend style="float:left;margin-right:8px">Edits to imported SVGs</legend>
+<button id="edits" type="button">Save edits file</button>
+<small style="display:block;clear:both;color:#666;padding-top:4px">Writes what you moved, scaled, hid or reworded in the SVGs this plugin imported: the selection, or the whole page. Import the file in the tool the SVGs came from.</small></fieldset>
 <div id="bar"><i></i></div><div id="msg">Waiting for files.</div><div id="log"></div>
 <div id="ver">__VERSION__</div>
 <script>
@@ -70,6 +73,8 @@ function addCSV(text,map,st){const c=parseCSV(text);if(!c)return;const k=csvKind
 /* what each <text> in an SVG asks for, in document order: Figma's importer loses the weight and the spacing */
 function svgTexts(svg){try{const d=new DOMParser().parseFromString(svg,'image/svg+xml');return [...d.querySelectorAll('text')].map(t=>{const g=k=>t.getAttribute(k)||(t.style&&t.style[k.replace(/-(.)/g,(m,c)=>c.toUpperCase())])||'';
   return {family:g('font-family').split(',')[0].replace(/["']/g,'').trim(),weight:g('font-weight')||'400',italic:/italic|oblique/.test(g('font-style')),ls:parseFloat(g('letter-spacing'))||0}})}catch(e){return null}}
+/* the named groups of an SVG, and what the tool that made it wrote on its root (data-studio) */
+function svgInfo(svg){let items=[],studio=null;try{const d=new DOMParser().parseFromString(svg,'image/svg+xml');items=[...d.querySelectorAll('g[id]')].map(g=>g.getAttribute('id'));const a=d.documentElement.getAttribute('data-studio');if(a){try{studio=JSON.parse(a)}catch(e){}svg=svg.replace(/\sdata-studio="[^"]*"/,'')}}catch(e){}return{svg,items,studio}}
 const IMG=/\.(jpe?g|png|gif|svg)$/i,JUNK=/(^|\/)\._|__MACOSX/;
 /* every chosen file becomes a list of {name, get()} plus an optional map from a frames.json */
 async function collect(files){
@@ -94,7 +99,13 @@ async function collect(files){
 let waiters={},startWait=null;
 window.onmessage=ev=>{const m=ev.data&&ev.data.pluginMessage;if(!m)return;
   if(m.type==='ack'&&waiters[m.n]){waiters[m.n](m);delete waiters[m.n]}
-  if(m.type==='started'&&startWait){startWait(m);startWait=null}};
+  if(m.type==='started'&&startWait){startWait(m);startWait=null}
+  if(m.type==='edits'){
+    if(m.error){$('#msg').textContent=m.error;return}
+    if(!m.frames){$('#msg').textContent='No SVGs imported with this version here. Import them again, edit, then save.';return}
+    const name=(m.doc.file||'figma').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,40)+'-edits.json';
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(m.doc,null,1)],{type:'application/json'}));a.download=name;document.body.appendChild(a);a.click();a.remove();
+    $('#msg').textContent='Saved '+name+': '+m.changed+' change'+(m.changed===1?'':'s')+' in '+m.touched+' of '+m.frames+' frame'+(m.frames===1?'':'s')+'.'}};
 const send=m=>parent.postMessage({pluginMessage:m},'*');
 let busy=false;
 async function run(files){
@@ -113,7 +124,7 @@ async function run(files){
     let ok=0,made=0,bad=0;
     for(let i=0;i<items.length;i++){
       const it=items[i],info=map[it.name]||lmap[it.name.toLowerCase()]||lmap[it.name.toLowerCase().replace(IMG,'')]||{};let ack;
-      try{const bytes=await it.get();const m={type:'file',n:i,name:it.name,id:info.id||'',slot:info.slot||''};if(/\.svg$/i.test(it.name)){m.svg=new TextDecoder().decode(bytes);m.texts=svgTexts(m.svg)}else m.bytes=bytes;ack=await new Promise(res=>{waiters[i]=res;send(m)})}
+      try{const bytes=await it.get();const m={type:'file',n:i,name:it.name,id:info.id||'',slot:info.slot||''};if(/\.svg$/i.test(it.name)){const sv=svgInfo(new TextDecoder().decode(bytes));m.svg=sv.svg;m.texts=svgTexts(m.svg);m.items=sv.items;m.studio=sv.studio}else m.bytes=bytes;ack=await new Promise(res=>{waiters[i]=res;send(m)})}
       catch(e){ack={ok:false,why:e.message}}
       if(ack.ok){ok++;if(ack.made)made++}else{bad++;$('#log').textContent+=it.name+': '+ack.why+'\n'}
       $('#bar i').style.width=Math.round((i+1)/items.length*100)+'%';$('#msg').textContent='Placed '+ok+' of '+items.length+(bad?' · '+bad+' skipped':'');
@@ -142,6 +153,7 @@ async function runRows(data,items){
   if(notes.size)$('#log').textContent+=[...notes].join('\n')+'\n';
   $('#msg').textContent='Done. '+ok+' rows filled'+(copies?', '+copies+' frames copied':'')+(bad?', '+bad+' failed':'')+'.';
 }
+$('#edits').onclick=()=>{if(!busy)send({type:'exportEdits'})};
 const d=$('#drop');d.onclick=()=>$('#f').click();$('#f').onchange=e=>run(e.target.files);
 d.ondragover=e=>{e.preventDefault();d.classList.add('over')};d.ondragleave=()=>d.classList.remove('over');
 d.ondrop=e=>{e.preventDefault();d.classList.remove('over');run(e.dataTransfer.files)};
