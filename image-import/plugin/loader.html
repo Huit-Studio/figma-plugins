@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>body{font:13px/1.45 Inter,system-ui,sans-serif;margin:16px;color:#666}</style></head>
+<body>Checking for updates…
+<script>
+var BASE='https://raw.githubusercontent.com/Huit-Studio/figma-plugins/main/image-import/app/';
+var sent=false;
+function boot(m){if(sent)return;sent=true;m.type='boot';parent.postMessage({pluginMessage:m},'*')}
+setTimeout(function(){boot({})},7000);
+(async function(){
+  try{
+    var q='?t='+Date.now();
+    var r=await Promise.all([fetch(BASE+'version.json'+q),fetch(BASE+'ui.html'+q),fetch(BASE+'main.js'+q)]);
+    if(!r.every(function(x){return x.ok}))throw new Error('not found');
+    var v=await r[0].json(),ui=await r[1].text(),main=await r[2].text();
+    boot({main:main,ui:ui,minShell:v.minShell||1,label:'v'+v.version+(v.notes?' · '+v.notes:'')});
+  }catch(e){boot({})}
+})();
+</script></body></html>

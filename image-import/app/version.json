@@ -1,0 +1,5 @@
+{
+  "version": "1.2.0",
+  "notes": "Updates itself. CSV import for image mapping and for filling text and images row by row.",
+  "minShell": 1
+}

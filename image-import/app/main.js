@@ -1,0 +1,132 @@
+// Huit Image Import
+// Puts images from a zip or a set of files into the layers they belong to.
+// A file finds its layer in this order:
+//   1. frames.json inside the zip: { "file.jpg": { "id": "1:2", "slot": "Layer name" } }
+//   2. a layer with the same name as the file (numbers in front, case and punctuation are ignored)
+//   3. in "selected layers" mode, the next selected layer in reading order
+//   4. otherwise the image is placed on the canvas as a new frame, if that option is on
+// A CSV can do two jobs:
+//   - columns "file" and "layer" (or "id"): it says which image goes to which layer
+//   - any other columns: each column is a layer name and each row fills one selected frame,
+//     text into text layers and image file names into image layers
+figma.showUI(__ui__.split('__VERSION__').join(__version__), { width: 400, height: 570 });
+
+const FILLABLE = ['FRAME', 'RECTANGLE', 'ELLIPSE', 'POLYGON', 'STAR', 'VECTOR', 'COMPONENT', 'INSTANCE'];
+const norm = s => String(s).toLowerCase().replace(/\.(jpe?g|png|gif)$/i, '').replace(/^\s*\d+[\s._-]+/, '').replace(/[^a-z0-9]+/g, '');
+let S = null;
+
+function readingOrder(nodes) {
+  const b = n => n.absoluteBoundingBox || { x: n.x, y: n.y, height: n.height };
+  const a = nodes.slice().sort((p, q) => b(p).y - b(q).y);
+  const rows = [];
+  for (const n of a) {
+    const r = rows[rows.length - 1];
+    if (r && Math.abs(b(n).y - r.y) < r.h / 2) r.items.push(n); else rows.push({ y: b(n).y, h: b(n).height || 1, items: [n] });
+  }
+  return rows.flatMap(r => r.items.sort((p, q) => b(p).x - b(q).x));
+}
+
+function start(opts) {
+  const sel = figma.currentPage.selection;
+  const used = new Set(), byName = new Map();
+  let queue = [];
+  if (opts.mode === 'order') {
+    queue = readingOrder(sel.filter(n => 'fills' in n && n.type !== 'TEXT'));
+  } else {
+    const roots = sel.length ? sel : [figma.currentPage];
+    for (const r of roots) {
+      const list = [];
+      if (r.type !== 'PAGE' && FILLABLE.includes(r.type)) list.push(r);
+      if ('findAllWithCriteria' in r) list.push(...r.findAllWithCriteria({ types: FILLABLE }));
+      for (const n of list) { const k = norm(n.name); if (!k) continue; if (!byName.has(k)) byName.set(k, []); byName.get(k).push(n); }
+    }
+  }
+  let right = 0, top = 0;
+  for (const c of figma.currentPage.children) { right = Math.max(right, c.x + c.width); top = Math.min(top, c.y); }
+  S = { opts, used, byName, queue, qi: 0, placed: [], created: [], grid: { x0: right + 200, x: right + 200, y: top, rowH: 0, col: 0 } };
+  return { scope: opts.mode === 'order' ? queue.length + ' selected layers' : (sel.length ? 'the selection' : 'this page'), layers: opts.mode === 'order' ? queue.length : byName.size };
+}
+
+async function place(msg) {
+  let node = null;
+  if (msg.id) { const n = await figma.getNodeByIdAsync(msg.id); if (n && 'fills' in n && (!msg.slot || n.name === msg.slot)) node = n; }
+  if (!node && S.opts.mode !== 'order') {
+    for (const key of [msg.slot, msg.name]) {
+      if (!key) continue;
+      const hit = (S.byName.get(norm(key)) || []).find(n => !S.used.has(n.id));
+      if (hit) { node = hit; break; }
+    }
+  }
+  if (!node && S.opts.mode === 'order') node = S.queue[S.qi++] || null;
+  if (!node && !S.opts.placeNew) return { ok: false, why: 'no layer with this name' };
+  const img = figma.createImage(new Uint8Array(msg.bytes));
+  if (!node) {
+    const { width, height } = await img.getSizeAsync();
+    const f = figma.createFrame(); f.name = msg.name.replace(/\.(jpe?g|png|gif)$/i, ''); f.resize(width, height);
+    const g = S.grid; if (g.col >= 6) { g.col = 0; g.x = g.x0; g.y += g.rowH + 80; g.rowH = 0; }
+    f.x = g.x; f.y = g.y; g.x += width + 80; g.rowH = Math.max(g.rowH, height); g.col++;
+    f.fills = [{ type: 'IMAGE', imageHash: img.hash, scaleMode: 'FILL' }];
+    S.created.push(f); return { ok: true, made: true };
+  }
+  S.used.add(node.id);
+  node.fills = [{ type: 'IMAGE', imageHash: img.hash, scaleMode: S.opts.scale === 'FIT' ? 'FIT' : 'FILL' }];
+  S.placed.push(node); return { ok: true, made: false };
+}
+
+// ---- CSV rows: one row fills one selected frame ("card") ----
+function startRows() {
+  const cards = readingOrder(figma.currentPage.selection.filter(n => 'findAll' in n));
+  S.cards = cards; S.cardCount = cards.length;
+  return cards.length;
+}
+async function setText(node, value) {
+  const fonts = node.characters.length ? node.getRangeAllFontNames(0, node.characters.length) : [node.fontName];
+  for (const f of fonts) if (f !== figma.mixed) await figma.loadFontAsync(f);
+  node.characters = value;
+}
+async function fillRow(msg) {
+  let card = S.cards[msg.n], copied = false;
+  if (!card) {
+    const src = S.cards[S.cards.length - 1];
+    card = src.clone(); copied = true;
+    try { const par = src.parent; par.insertChild(par.children.indexOf(src) + 1, card); } catch (e) {}
+    if (!(src.parent && 'layoutMode' in src.parent && src.parent.layoutMode !== 'NONE')) { card.x = src.x; card.y = src.y + src.height + 40; }
+    S.cards.push(card);
+  }
+  let text = 0, img = 0; const missing = [], notes = [];
+  for (const h of Object.keys(msg.values)) {
+    const key = norm(h), value = msg.values[h];
+    if (!key) continue;
+    const targets = card.findAll(n => norm(n.name) === key);
+    if (!targets.length) { missing.push(h); continue; }
+    for (const t of targets) {
+      if (t.type === 'TEXT') { await setText(t, value); text++; }
+      else if ('fills' in t) {
+        if (msg.images[h]) { const im = figma.createImage(new Uint8Array(msg.images[h])); t.fills = [{ type: 'IMAGE', imageHash: im.hash, scaleMode: S.opts.scale === 'FIT' ? 'FIT' : 'FILL' }]; img++; }
+        else if (value) notes.push('image "' + value + '" was not in the dropped files');
+      }
+    }
+  }
+  S.placed.push(card);
+  return { ok: true, text, img, missing, notes, copied };
+}
+
+figma.ui.onmessage = async (msg) => {
+  if (msg.type === 'startRows') {
+    try { start(msg.opts); figma.ui.postMessage({ type: 'started', cards: startRows() }); }
+    catch (e) { figma.ui.postMessage({ type: 'started', error: String(e && e.message || e) }); }
+  } else if (msg.type === 'row') {
+    let r; try { r = await fillRow(msg); } catch (e) { r = { ok: false, why: String(e && e.message || e) }; }
+    figma.ui.postMessage(Object.assign({ type: 'ack', n: msg.n }, r));
+  } else if (msg.type === 'start') {
+    try { figma.ui.postMessage(Object.assign({ type: 'started' }, start(msg.opts))); }
+    catch (e) { figma.ui.postMessage({ type: 'started', error: String(e && e.message || e) }); }
+  } else if (msg.type === 'file') {
+    let r; try { r = await place(msg); } catch (e) { r = { ok: false, why: String(e && e.message || e) }; }
+    figma.ui.postMessage(Object.assign({ type: 'ack', n: msg.n }, r));
+  } else if (msg.type === 'done') {
+    const all = S ? S.placed.concat(S.created) : [];
+    if (all.length) { figma.currentPage.selection = all; figma.viewport.scrollAndZoomIntoView(all); }
+    S = null;
+  } else if (msg.type === 'close') figma.closePlugin();
+};

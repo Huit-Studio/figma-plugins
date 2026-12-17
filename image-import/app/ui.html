@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box}body{font:13px/1.45 Inter,system-ui,sans-serif;margin:16px;color:#111}
+h1{font-size:15px;margin:0 0 4px}p{margin:0 0 12px;color:#666}
+fieldset{border:0;padding:0;margin:0 0 12px}legend{font-weight:600;margin-bottom:4px;padding:0}
+label{display:flex;gap:8px;align-items:flex-start;margin:4px 0}label small{display:block;color:#666}
+#drop{border:1.5px dashed #bbb;border-radius:8px;padding:18px;text-align:center;cursor:pointer;margin-bottom:12px}#drop.over{border-color:#111;background:#f4f4f4}
+#bar{height:6px;border-radius:3px;background:#ddd;overflow:hidden;margin:0 0 8px}#bar i{display:block;height:100%;width:0;background:#111}
+#log{font-size:12px;color:#666;max-height:70px;overflow:auto;white-space:pre-wrap}
+select{font:inherit}
+#ver{position:fixed;left:16px;right:16px;bottom:10px;font-size:11px;color:#999;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body{padding-bottom:22px}
+</style></head><body>
+<h1>Huit Image Import</h1>
+<p>Put images, and text from a CSV, into the layers they belong to.</p>
+<fieldset><legend>Where each image goes</legend>
+<label><input type="radio" name="mode" value="name" checked><span>Match layer names<small>Each file goes to the layer with the same name. Looks in the selection, or the whole page if nothing is selected.</small></span></label>
+<label><input type="radio" name="mode" value="order"><span>Fill the selected layers<small>Files in name order fill the selected layers, left to right and top to bottom.</small></span></label>
+</fieldset>
+<fieldset>
+<label><input type="checkbox" id="placeNew"><span>Place images that match no layer on the canvas</span></label>
+<label><span>Image fit</span><select id="scale"><option value="FILL">Fill</option><option value="FIT">Fit</option></select></label>
+</fieldset>
+<div id="drop">Drop a zip, images or a CSV here, or click to choose</div>
+<p style="font-size:12px;margin:-4px 0 12px"><b>CSV:</b> columns <i>file</i> and <i>layer</i> say which image goes where. Any other columns are layer names: select your frames, and each row fills one. Select a single frame to have it copied for every row.</p>
+<input type="file" id="f" accept=".zip,.csv,.jpg,.jpeg,.png,.gif" multiple hidden>
+<div id="bar"><i></i></div><div id="msg">Waiting for files.</div><div id="log"></div>
+<div id="ver">__VERSION__</div>
+<script>
+const $=s=>document.querySelector(s);
+async function readZip(buf){
+  const dv=new DataView(buf),u8=new Uint8Array(buf);let e=-1;
+  for(let i=buf.byteLength-22;i>=Math.max(0,buf.byteLength-66000);i--){if(dv.getUint32(i,true)===0x06054b50){e=i;break}}
+  if(e<0)throw new Error('This is not a zip file.');
+  const n=dv.getUint16(e+10,true);let p=dv.getUint32(e+16,true);const out=[],td=new TextDecoder();
+  for(let k=0;k<n;k++){
+    if(dv.getUint32(p,true)!==0x02014b50)throw new Error('The zip is damaged.');
+    const method=dv.getUint16(p+10,true),csize=dv.getUint32(p+20,true),nl=dv.getUint16(p+28,true),el=dv.getUint16(p+30,true),cl=dv.getUint16(p+32,true),off=dv.getUint32(p+42,true);
+    const name=td.decode(u8.subarray(p+46,p+46+nl));p+=46+nl+el+cl;
+    const lnl=dv.getUint16(off+26,true),lel=dv.getUint16(off+28,true),start=off+30+lnl+lel;
+    out.push({name,method,data:u8.subarray(start,start+csize)});
+  }
+  return out;
+}
+async function bytesOf(en){
+  if(en.method===0)return en.data;
+  if(en.method===8){const ds=new DecompressionStream('deflate-raw');const r=new Response(new Blob([en.data]).stream().pipeThrough(ds));return new Uint8Array(await r.arrayBuffer())}
+  throw new Error('Unsupported compression in '+en.name);
+}
+function parseCSV(text){
+  text=text.replace(/^\uFEFF/,'');const first=text.split(/\r?\n/)[0]||'';
+  const cnt=ch=>first.split(ch).length-1;const d=cnt(';')>cnt(',')?';':(cnt('\t')>cnt(',')?'\t':',');
+  const rows=[];let row=[],cell='',q=false;
+  for(let i=0;i<text.length;i++){const ch=text[i];
+    if(q){if(ch==='"'){if(text[i+1]==='"'){cell+='"';i++}else q=false}else cell+=ch}
+    else if(ch==='"')q=true;else if(ch===d){row.push(cell);cell=''}
+    else if(ch==='\n'||ch==='\r'){if(ch==='\r'&&text[i+1]==='\n')i++;row.push(cell);cell='';rows.push(row);row=[]}
+    else cell+=ch}
+  if(cell!==''||row.length){row.push(cell);rows.push(row)}
+  const clean=rows.filter(r=>r.some(c=>c.trim()!==''));if(!clean.length)return null;
+  return {headers:clean[0].map(h=>h.trim()),rows:clean.slice(1)};
+}
+const hk=s=>s.toLowerCase().replace(/[^a-z]/g,'');
+/* a CSV with a file column and a layer or id column, and nothing much else, is a map. Anything else is content */
+function csvKind(c){const H=c.headers.map(hk),f=H.findIndex(h=>['file','filename','image','img'].includes(h)),l=H.findIndex(h=>['layer','layername','slot','target','frame'].includes(h)),id=H.findIndex(h=>['id','nodeid'].includes(h));
+  return f>=0&&(l>=0||id>=0)&&H.length<=3?{map:true,f,l,id}:{map:false}}
+function addCSV(text,map,st){const c=parseCSV(text);if(!c)return;const k=csvKind(c);
+  if(k.map){for(const r of c.rows){const fn=(r[k.f]||'').trim();if(fn)map[fn]={slot:k.l>=0?(r[k.l]||'').trim():'',id:k.id>=0?(r[k.id]||'').trim():''}}}
+  else st.data=c}
+const IMG=/\.(jpe?g|png|gif)$/i,JUNK=/(^|\/)\._|__MACOSX/;
+/* every chosen file becomes a list of {name, get()} plus an optional map from a frames.json */
+async function collect(files){
+  const items=[];let map={};const skipped=[],st={data:null};
+  for(const f of files){
+    if(/\.zip$/i.test(f.name)){
+      const en=await readZip(await f.arrayBuffer());
+      for(const x of en){const base=x.name.split('/').pop();if(JUNK.test(x.name)||!base)continue;
+        if(base==='frames.json'){try{Object.assign(map,JSON.parse(new TextDecoder().decode(await bytesOf(x))))}catch(e){}}
+        else if(/\.csv$/i.test(base))addCSV(new TextDecoder().decode(await bytesOf(x)),map,st);
+        else if(IMG.test(base))items.push({name:base,get:()=>bytesOf(x)});
+        else if(/\.(webp|svg|avif|heic|tiff?)$/i.test(base))skipped.push(base+': format not supported, use JPG, PNG or GIF')}
+    }else if(/\.csv$/i.test(f.name))addCSV(await f.text(),map,st);
+    else if(IMG.test(f.name))items.push({name:f.name,get:async()=>new Uint8Array(await f.arrayBuffer())});
+    else skipped.push(f.name+': format not supported, use JPG, PNG or GIF');
+  }
+  items.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+  return {items,map,skipped,data:st.data};
+}
+let waiters={},startWait=null;
+window.onmessage=ev=>{const m=ev.data&&ev.data.pluginMessage;if(!m)return;
+  if(m.type==='ack'&&waiters[m.n]){waiters[m.n](m);delete waiters[m.n]}
+  if(m.type==='started'&&startWait){startWait(m);startWait=null}};
+const send=m=>parent.postMessage({pluginMessage:m},'*');
+let busy=false;
+async function run(files){
+  if(busy||!files.length)return;busy=true;$('#log').textContent='';$('#bar i').style.width='0';
+  try{
+    $('#msg').textContent='Reading the files.';
+    const {items,map,skipped,data}=await collect([...files]);
+    if(skipped.length)$('#log').textContent+=skipped.join('\n')+'\n';
+    if(data){await runRows(data,items);busy=false;$('#f').value='';return}
+    if(!items.length)throw new Error('No JPG, PNG or GIF images found.');
+    const opts={mode:document.querySelector('[name=mode]:checked').value,placeNew:$('#placeNew').checked,scale:$('#scale').value};
+    const st=await new Promise(res=>{startWait=res;send({type:'start',opts})});
+    if(st.error)throw new Error(st.error);
+    if(opts.mode==='order'&&!st.layers)throw new Error('Select the layers to fill first.');
+    const lmap={};for(const k in map){lmap[k.toLowerCase()]=map[k];lmap[k.toLowerCase().replace(IMG,'')]=map[k]}
+    let ok=0,made=0,bad=0;
+    for(let i=0;i<items.length;i++){
+      const it=items[i],info=map[it.name]||lmap[it.name.toLowerCase()]||lmap[it.name.toLowerCase().replace(IMG,'')]||{};let ack;
+      try{const bytes=await it.get();ack=await new Promise(res=>{waiters[i]=res;send({type:'file',n:i,name:it.name,id:info.id||'',slot:info.slot||'',bytes})})}
+      catch(e){ack={ok:false,why:e.message}}
+      if(ack.ok){ok++;if(ack.made)made++}else{bad++;$('#log').textContent+=it.name+': '+ack.why+'\n'}
+      $('#bar i').style.width=Math.round((i+1)/items.length*100)+'%';$('#msg').textContent='Placed '+ok+' of '+items.length+(bad?' · '+bad+' skipped':'');
+    }
+    send({type:'done'});
+    $('#msg').textContent='Done. '+(ok-made)+' placed in layers'+(made?', '+made+' added to the canvas':'')+(bad?', '+bad+' skipped':'')+'.';
+  }catch(e){$('#msg').textContent=e.message}
+  busy=false;$('#f').value='';
+}
+async function runRows(data,items){
+  const idx={};for(const it of items){idx[it.name.toLowerCase()]=it;idx[it.name.toLowerCase().replace(IMG,'')]=it}
+  const opts={mode:'name',placeNew:false,scale:$('#scale').value};
+  const st=await new Promise(res=>{startWait=res;send({type:'startRows',opts})});
+  if(st.error)throw new Error(st.error);
+  if(!st.cards)throw new Error('Select the frames to fill, one per row. Select a single frame to have it copied for every row.');
+  let ok=0,bad=0,copies=0;const missing=new Set(),notes=new Set();
+  for(let i=0;i<data.rows.length;i++){
+    const values={},images={};
+    for(let c=0;c<data.headers.length;c++){const h=data.headers[c];if(!h)continue;const v=(data.rows[i][c]||'').trim();values[h]=v;const it=v&&idx[v.toLowerCase()];if(it)images[h]=await it.get()}
+    const ack=await new Promise(res=>{waiters[i]=res;send({type:'row',n:i,values,images})});
+    if(ack.ok){ok++;if(ack.copied)copies++;ack.missing.forEach(m=>missing.add(m));ack.notes.forEach(m=>notes.add(m))}else{bad++;$('#log').textContent+='Row '+(i+1)+': '+ack.why+'\n'}
+    $('#bar i').style.width=Math.round((i+1)/data.rows.length*100)+'%';$('#msg').textContent='Filled '+ok+' of '+data.rows.length+' rows';
+  }
+  send({type:'done'});
+  if(missing.size)$('#log').textContent+='No layer named: '+[...missing].join(', ')+'\n';
+  if(notes.size)$('#log').textContent+=[...notes].join('\n')+'\n';
+  $('#msg').textContent='Done. '+ok+' rows filled'+(copies?', '+copies+' frames copied':'')+(bad?', '+bad+' failed':'')+'.';
+}
+const d=$('#drop');d.onclick=()=>$('#f').click();$('#f').onchange=e=>run(e.target.files);
+d.ondragover=e=>{e.preventDefault();d.classList.add('over')};d.ondragleave=()=>d.classList.remove('over');
+d.ondrop=e=>{e.preventDefault();d.classList.remove('over');run(e.dataTransfer.files)};
+</script></body></html>
