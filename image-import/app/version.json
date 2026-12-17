@@ -1,5 +1,5 @@
 {
-  "version": "1.2.0",
-  "notes": "Updates itself. CSV import for image mapping and for filling text and images row by row.",
+  "version": "1.3.0",
+  "notes": "SVG import: frames come in as editable layers, text stays text.",
   "minShell": 1
 }

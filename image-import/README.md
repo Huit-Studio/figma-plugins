@@ -19,6 +19,10 @@ Select a frame first to limit name matching to it. With nothing selected the who
 
 JPG, PNG and GIF, up to 4096 px on the long side (Figma's limit).
 
+## SVG
+
+An SVG is not flattened: it is placed inside the layer it matches as editable layers, scaled to fit. Text stays text, and its weight and letter spacing are restored from the SVG (Figma's own importer drops both). Groups keep the names of their `id` attributes. The matching layer must be a frame. Importing the same file again replaces the earlier copy.
+
 ## CSV
 
 **To say which image goes where.** Columns `file` and `layer` (or `id`). Drop it together with the images, or put it in the zip. See `examples/mapping.csv`.

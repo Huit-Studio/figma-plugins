@@ -12,7 +12,7 @@ select{font:inherit}
 body{padding-bottom:22px}
 </style></head><body>
 <h1>Huit Image Import</h1>
-<p>Put images, and text from a CSV, into the layers they belong to.</p>
+<p>Put images, editable SVGs and text from a CSV into the layers they belong to.</p>
 <fieldset><legend>Where each image goes</legend>
 <label><input type="radio" name="mode" value="name" checked><span>Match layer names<small>Each file goes to the layer with the same name. Looks in the selection, or the whole page if nothing is selected.</small></span></label>
 <label><input type="radio" name="mode" value="order"><span>Fill the selected layers<small>Files in name order fill the selected layers, left to right and top to bottom.</small></span></label>
@@ -21,9 +21,9 @@ body{padding-bottom:22px}
 <label><input type="checkbox" id="placeNew"><span>Place images that match no layer on the canvas</span></label>
 <label><span>Image fit</span><select id="scale"><option value="FILL">Fill</option><option value="FIT">Fit</option></select></label>
 </fieldset>
-<div id="drop">Drop a zip, images or a CSV here, or click to choose</div>
+<div id="drop">Drop a zip, images, SVGs or a CSV here, or click to choose</div>
 <p style="font-size:12px;margin:-4px 0 12px"><b>CSV:</b> columns <i>file</i> and <i>layer</i> say which image goes where. Any other columns are layer names: select your frames, and each row fills one. Select a single frame to have it copied for every row.</p>
-<input type="file" id="f" accept=".zip,.csv,.jpg,.jpeg,.png,.gif" multiple hidden>
+<input type="file" id="f" accept=".zip,.csv,.svg,.jpg,.jpeg,.png,.gif" multiple hidden>
 <div id="bar"><i></i></div><div id="msg">Waiting for files.</div><div id="log"></div>
 <div id="ver">__VERSION__</div>
 <script>
@@ -67,7 +67,10 @@ function csvKind(c){const H=c.headers.map(hk),f=H.findIndex(h=>['file','filename
 function addCSV(text,map,st){const c=parseCSV(text);if(!c)return;const k=csvKind(c);
   if(k.map){for(const r of c.rows){const fn=(r[k.f]||'').trim();if(fn)map[fn]={slot:k.l>=0?(r[k.l]||'').trim():'',id:k.id>=0?(r[k.id]||'').trim():''}}}
   else st.data=c}
-const IMG=/\.(jpe?g|png|gif)$/i,JUNK=/(^|\/)\._|__MACOSX/;
+/* what each <text> in an SVG asks for, in document order: Figma's importer loses the weight and the spacing */
+function svgTexts(svg){try{const d=new DOMParser().parseFromString(svg,'image/svg+xml');return [...d.querySelectorAll('text')].map(t=>{const g=k=>t.getAttribute(k)||(t.style&&t.style[k.replace(/-(.)/g,(m,c)=>c.toUpperCase())])||'';
+  return {family:g('font-family').split(',')[0].replace(/["']/g,'').trim(),weight:g('font-weight')||'400',italic:/italic|oblique/.test(g('font-style')),ls:parseFloat(g('letter-spacing'))||0}})}catch(e){return null}}
+const IMG=/\.(jpe?g|png|gif|svg)$/i,JUNK=/(^|\/)\._|__MACOSX/;
 /* every chosen file becomes a list of {name, get()} plus an optional map from a frames.json */
 async function collect(files){
   const items=[];let map={};const skipped=[],st={data:null};
@@ -78,11 +81,13 @@ async function collect(files){
         if(base==='frames.json'){try{Object.assign(map,JSON.parse(new TextDecoder().decode(await bytesOf(x))))}catch(e){}}
         else if(/\.csv$/i.test(base))addCSV(new TextDecoder().decode(await bytesOf(x)),map,st);
         else if(IMG.test(base))items.push({name:base,get:()=>bytesOf(x)});
-        else if(/\.(webp|svg|avif|heic|tiff?)$/i.test(base))skipped.push(base+': format not supported, use JPG, PNG or GIF')}
+        else if(/\.(webp|avif|heic|tiff?)$/i.test(base))skipped.push(base+': format not supported, use JPG, PNG, GIF or SVG')}
     }else if(/\.csv$/i.test(f.name))addCSV(await f.text(),map,st);
     else if(IMG.test(f.name))items.push({name:f.name,get:async()=>new Uint8Array(await f.arrayBuffer())});
-    else skipped.push(f.name+': format not supported, use JPG, PNG or GIF');
+    else skipped.push(f.name+': format not supported, use JPG, PNG, GIF or SVG');
   }
+  const hasSvg=new Set(items.filter(i=>/\.svg$/i.test(i.name)).map(i=>i.name.replace(/\.svg$/i,'').toLowerCase()));
+  for(let i=items.length-1;i>=0;i--){if(!/\.svg$/i.test(items[i].name)&&hasSvg.has(items[i].name.replace(IMG,'').toLowerCase()))items.splice(i,1)}
   items.sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
   return {items,map,skipped,data:st.data};
 }
@@ -99,7 +104,7 @@ async function run(files){
     const {items,map,skipped,data}=await collect([...files]);
     if(skipped.length)$('#log').textContent+=skipped.join('\n')+'\n';
     if(data){await runRows(data,items);busy=false;$('#f').value='';return}
-    if(!items.length)throw new Error('No JPG, PNG or GIF images found.');
+    if(!items.length)throw new Error('No JPG, PNG, GIF or SVG files found.');
     const opts={mode:document.querySelector('[name=mode]:checked').value,placeNew:$('#placeNew').checked,scale:$('#scale').value};
     const st=await new Promise(res=>{startWait=res;send({type:'start',opts})});
     if(st.error)throw new Error(st.error);
@@ -108,7 +113,7 @@ async function run(files){
     let ok=0,made=0,bad=0;
     for(let i=0;i<items.length;i++){
       const it=items[i],info=map[it.name]||lmap[it.name.toLowerCase()]||lmap[it.name.toLowerCase().replace(IMG,'')]||{};let ack;
-      try{const bytes=await it.get();ack=await new Promise(res=>{waiters[i]=res;send({type:'file',n:i,name:it.name,id:info.id||'',slot:info.slot||'',bytes})})}
+      try{const bytes=await it.get();const m={type:'file',n:i,name:it.name,id:info.id||'',slot:info.slot||''};if(/\.svg$/i.test(it.name)){m.svg=new TextDecoder().decode(bytes);m.texts=svgTexts(m.svg)}else m.bytes=bytes;ack=await new Promise(res=>{waiters[i]=res;send(m)})}
       catch(e){ack={ok:false,why:e.message}}
       if(ack.ok){ok++;if(ack.made)made++}else{bad++;$('#log').textContent+=it.name+': '+ack.why+'\n'}
       $('#bar i').style.width=Math.round((i+1)/items.length*100)+'%';$('#msg').textContent='Placed '+ok+' of '+items.length+(bad?' · '+bad+' skipped':'');

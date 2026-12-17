@@ -7,12 +7,13 @@
 //   4. otherwise the image is placed on the canvas as a new frame, if that option is on
 // A CSV can do two jobs:
 //   - columns "file" and "layer" (or "id"): it says which image goes to which layer
+// SVG files come in as editable layers (text stays text) inside the layer they match.
 //   - any other columns: each column is a layer name and each row fills one selected frame,
 //     text into text layers and image file names into image layers
 figma.showUI(__ui__.split('__VERSION__').join(__version__), { width: 400, height: 570 });
 
 const FILLABLE = ['FRAME', 'RECTANGLE', 'ELLIPSE', 'POLYGON', 'STAR', 'VECTOR', 'COMPONENT', 'INSTANCE'];
-const norm = s => String(s).toLowerCase().replace(/\.(jpe?g|png|gif)$/i, '').replace(/^\s*\d+[\s._-]+/, '').replace(/[^a-z0-9]+/g, '');
+const norm = s => String(s).toLowerCase().replace(/\.(jpe?g|png|gif|svg)$/i, '').replace(/^\s*\d+[\s._-]+/, '').replace(/[^a-z0-9]+/g, '');
 let S = null;
 
 function readingOrder(nodes) {
@@ -47,6 +48,56 @@ function start(opts) {
   return { scope: opts.mode === 'order' ? queue.length + ' selected layers' : (sel.length ? 'the selection' : 'this page'), layers: opts.mode === 'order' ? queue.length : byName.size };
 }
 
+// ---- SVG: imported as editable layers. Figma's importer keeps text as text but loses the exact
+// weight and the letter spacing, so both are put back from what the SVG says.
+const WEIGHTS = { 100: 'Thin', 200: 'ExtraLight', 300: 'Light', 400: 'Regular', 500: 'Medium', 600: 'SemiBold', 700: 'Bold', 800: 'ExtraBold', 900: 'Black' };
+let FONTS = null;
+async function fontFor(family, weight, italic) {
+  if (!FONTS) { FONTS = new Map(); for (const f of await figma.listAvailableFontsAsync()) { const k = f.fontName.family.toLowerCase(); if (!FONTS.has(k)) FONTS.set(k, []); FONTS.get(k).push(f.fontName); } }
+  const list = FONTS.get(String(family).toLowerCase()); if (!list) return null;
+  const w = WEIGHTS[Math.min(900, Math.max(100, Math.round((parseInt(weight, 10) || 400) / 100) * 100))];
+  const want = (w === 'Regular' && italic ? 'Italic' : w + (italic ? ' Italic' : '')).toLowerCase().replace(/\s+/g, '');
+  return list.find(f => f.style.toLowerCase().replace(/\s+/g, '') === want) || null;
+}
+async function fixSvgText(frame, texts) {
+  const nodes = frame.findAllWithCriteria({ types: ['TEXT'] });
+  if (!texts || nodes.length !== texts.length) return 0;
+  let fixed = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i], t = texts[i];
+    try {
+      const font = await fontFor(t.family, t.weight, t.italic); if (!font) continue;
+      const anchor = n.textAlignHorizontal === 'CENTER' ? n.x + n.width / 2 : n.textAlignHorizontal === 'RIGHT' ? n.x + n.width : n.x;
+      if (n.fontName !== figma.mixed) await figma.loadFontAsync(n.fontName);
+      await figma.loadFontAsync(font);
+      n.fontName = font;
+      if (t.ls) n.letterSpacing = { unit: 'PIXELS', value: t.ls };
+      n.x = n.textAlignHorizontal === 'CENTER' ? anchor - n.width / 2 : n.textAlignHorizontal === 'RIGHT' ? anchor - n.width : anchor;
+      fixed++;
+    } catch (e) {}
+  }
+  return fixed;
+}
+async function placeSvg(msg, node) {
+  const frame = figma.createNodeFromSvg(msg.svg);
+  frame.name = msg.name.replace(/\.svg$/i, '');
+  frame.clipsContent = true;
+  await fixSvgText(frame, msg.texts);
+  if (!node) {
+    const g = S.grid; if (g.col >= 6) { g.col = 0; g.x = g.x0; g.y += g.rowH + 80; g.rowH = 0; }
+    frame.x = g.x; frame.y = g.y; g.x += frame.width + 80; g.rowH = Math.max(g.rowH, frame.height); g.col++;
+    S.created.push(frame); return { ok: true, made: true };
+  }
+  if (!('appendChild' in node)) { frame.remove(); return { ok: false, why: 'the layer cannot hold other layers, use a frame' }; }
+  const k = S.opts.scale === 'FIT' ? Math.min(node.width / frame.width, node.height / frame.height) : Math.max(node.width / frame.width, node.height / frame.height);
+  if (Math.abs(k - 1) > 0.001) frame.rescale(k);
+  for (const c of node.children.slice()) if (c.name === frame.name) c.remove();
+  node.appendChild(frame);
+  if (!('layoutMode' in node) || node.layoutMode === 'NONE') { frame.x = (node.width - frame.width) / 2; frame.y = (node.height - frame.height) / 2; }
+  node.fills = (Array.isArray(node.fills) ? node.fills : []).filter(p => p.type !== 'IMAGE');
+  S.used.add(node.id); S.placed.push(node); return { ok: true, made: false };
+}
+
 async function place(msg) {
   let node = null;
   if (msg.id) { const n = await figma.getNodeByIdAsync(msg.id); if (n && 'fills' in n && (!msg.slot || n.name === msg.slot)) node = n; }
@@ -59,10 +110,11 @@ async function place(msg) {
   }
   if (!node && S.opts.mode === 'order') node = S.queue[S.qi++] || null;
   if (!node && !S.opts.placeNew) return { ok: false, why: 'no layer with this name' };
+  if (msg.svg) return placeSvg(msg, node);
   const img = figma.createImage(new Uint8Array(msg.bytes));
   if (!node) {
     const { width, height } = await img.getSizeAsync();
-    const f = figma.createFrame(); f.name = msg.name.replace(/\.(jpe?g|png|gif)$/i, ''); f.resize(width, height);
+    const f = figma.createFrame(); f.name = msg.name.replace(/\.(jpe?g|png|gif|svg)$/i, ''); f.resize(width, height);
     const g = S.grid; if (g.col >= 6) { g.col = 0; g.x = g.x0; g.y += g.rowH + 80; g.rowH = 0; }
     f.x = g.x; f.y = g.y; g.x += width + 80; g.rowH = Math.max(g.rowH, height); g.col++;
     f.fills = [{ type: 'IMAGE', imageHash: img.hash, scaleMode: 'FILL' }];
